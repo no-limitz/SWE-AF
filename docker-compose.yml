@@ -3,6 +3,7 @@ services:
     image: agentfield/control-plane:latest
     ports:
       - "8080:8080"
+    env_file: .env
     environment:
       - AGENTFIELD_HTTP_ADDR=0.0.0.0:8080
       - AGENTFIELD_STORAGE_MODE=local
@@ -51,6 +52,8 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
       - OPENCODE_MODEL=${OPENCODE_MODEL:-}
+      - LITELLM_BASE_URL=${LITELLM_BASE_URL:-}
+      - LITELLM_API_KEY=${LITELLM_API_KEY:-}
       - SWE_DEFAULT_RUNTIME=${SWE_DEFAULT_RUNTIME:-claude_code}
       - SWE_DEFAULT_MODEL=${SWE_DEFAULT_MODEL:-}
       - SWE_CODEX_AUTH_MODE=${SWE_CODEX_AUTH_MODE:-auto}
