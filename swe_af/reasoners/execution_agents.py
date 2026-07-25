@@ -1397,15 +1397,21 @@ async def run_repo_finalize(
     model: str = "sonnet",
     permission_mode: str = "",
     ai_provider: str = "claude",
+    files_changed: list[str] | None = None,
 ) -> dict:
     """Clean up the repository after verification — remove artifacts, fortify .gitignore.
+
+    ``files_changed`` lists the build's actual deliverables (from coder task
+    results) so the finalize agent doesn't mistake them for pipeline debris —
+    without this, a single-file build (e.g. "create X.md") looks identical to
+    leftover test/scratch output and gets deleted during cleanup.
 
     Returns a RepoFinalizeResult dict. Non-blocking: failure does not affect
     build success.
     """
     router.note("Repo finalize starting", tags=["repo_finalize", "start"])
 
-    task_prompt = repo_finalize_task_prompt(repo_path=repo_path)
+    task_prompt = repo_finalize_task_prompt(repo_path=repo_path, files_changed=files_changed)
 
     provider = runtime_to_harness_adapter(ai_provider)
 

@@ -1067,6 +1067,11 @@ async def build(
                     pass
 
         # 3b. FINALIZE — clean up repo artifacts before PR
+        build_files_changed = [
+            f
+            for r in dag_result.get("completed_issues", [])
+            for f in r.get("files_changed", [])
+        ]
         if manifest and len(manifest.repos) > 1:
             # Multi-repo: finalize each repo individually
             app.note(
@@ -1082,6 +1087,10 @@ async def build(
                         model=resolved["git_model"],
                         permission_mode=cfg.permission_mode,
                         ai_provider=cfg.ai_provider,
+                        files_changed=[
+                            f for f in build_files_changed
+                            if f.startswith(ws_repo.absolute_path)
+                        ],
                     ), f"run_repo_finalize ({ws_repo.repo_name})")
                     if finalize_result.get("success"):
                         app.note(
@@ -1109,6 +1118,7 @@ async def build(
                     model=resolved["git_model"],
                     permission_mode=cfg.permission_mode,
                     ai_provider=cfg.ai_provider,
+                    files_changed=build_files_changed,
                 ), "run_repo_finalize")
                 if finalize_result.get("success"):
                     app.note(

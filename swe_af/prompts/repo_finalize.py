@@ -51,12 +51,22 @@ Imagine a new team member cloning this repo for the first time. They should see:
 """
 
 
-def repo_finalize_task_prompt(repo_path: str) -> str:
+def repo_finalize_task_prompt(repo_path: str, files_changed: list[str] | None = None) -> str:
     """Build the task prompt for the repo finalize agent."""
     sections: list[str] = []
 
     sections.append("## Repository Finalization Task")
     sections.append(f"- **Repository path**: `{repo_path}`")
+
+    if files_changed:
+        file_list = "\n".join(f"- `{f}`" for f in files_changed)
+        sections.append(
+            "\n## Files Created/Modified By This Build (PROTECTED)\n"
+            "The pipeline's coder agents intentionally created or modified these "
+            "files as the deliverable of this build. They are NOT pipeline debris, "
+            "even if the repository is otherwise nearly empty or the filenames look "
+            "like test output — do not delete or modify them:\n" + file_list
+        )
 
     sections.append(
         "\n## Your Task\n"

@@ -9,8 +9,11 @@ Exposes:
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import os
 import re
+import subprocess
+import uuid
 
 from dotenv import load_dotenv
 
@@ -55,6 +58,73 @@ def _runtime_to_provider(runtime: str) -> str:
     return "opencode"
 
 
+def _workspace_lock_path(repo_path: str) -> str:
+    """Lock file location for repo_path — kept outside the git working tree.
+
+    A lock file living inside repo_path would get deleted by
+    _reset_workspace_for_reuse's `git clean -fd` (it's untracked), which
+    unlinks the path out from under the holder's fd and lets the next
+    acquirer open a fresh, lock-free inode at the same path — silently
+    defeating the mutual exclusion. Keeping locks in a sibling directory
+    means git operations on the repo can never touch them.
+    """
+    lock_dir = "/workspaces/.locks"
+    os.makedirs(lock_dir, exist_ok=True)
+    safe_name = os.path.basename(repo_path.rstrip("/")) or "repo"
+    return os.path.join(lock_dir, f"{safe_name}.lock")
+
+
+def _acquire_workspace_lock(repo_path: str):
+    """Try to exclusively lock repo_path for this build.
+
+    Non-blocking: returns the open lock file handle on success (holding the
+    flock for as long as the fd stays open — close() releases it), or None
+    if another build currently has this workspace locked.
+    """
+    os.makedirs(repo_path, exist_ok=True)
+    fd = open(_workspace_lock_path(repo_path), "w")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fd.close()
+        return None
+    return fd
+
+
+def _reset_workspace_for_reuse(repo_path: str) -> None:
+    """Discard a prior run's leftover branch/changes before reusing this workspace.
+
+    A failed build can leave the tree on an unmerged feature branch or with
+    uncommitted files; without this, the next build's git_init would branch
+    off that mess instead of a clean trunk. Best-effort — any failure here
+    just falls through to whatever git_init finds on its own.
+    """
+    if not os.path.isdir(os.path.join(repo_path, ".git")):
+        return
+
+    def _git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", *args], cwd=repo_path, capture_output=True, text=True, timeout=30
+        )
+
+    _git("merge", "--abort")
+    _git("rebase", "--abort")
+
+    trunk = "main"
+    has_remote = _git("remote", "get-url", "origin").returncode == 0
+    if has_remote:
+        _git("fetch", "origin", "--prune")
+        head_ref = _git("symbolic-ref", "refs/remotes/origin/HEAD")
+        if head_ref.returncode == 0 and head_ref.stdout.strip():
+            trunk = head_ref.stdout.strip().rsplit("/", 1)[-1]
+
+    if _git("checkout", trunk).returncode != 0:
+        return  # no local trunk branch yet — let git_init sort it out
+
+    _git("reset", "--hard", f"origin/{trunk}" if has_remote else trunk)
+    _git("clean", "-fd")
+
+
 @app.reasoner()
 async def build(
     goal: str,
@@ -81,8 +151,44 @@ async def build(
     if not repo_path:
         raise ValueError("Either repo_path or repo_url must be provided")
 
-    os.makedirs(repo_path, exist_ok=True)
+    # Concurrent builds must not share a working tree. Lock the workspace;
+    # if another build already holds it, fall back to an isolated directory
+    # for this run instead of racing on the same .git. Reusing a free
+    # workspace keeps clone/history costs down across sequential builds —
+    # only concurrent collisions need isolation.
+    lock_fd = _acquire_workspace_lock(repo_path)
+    if lock_fd is None:
+        isolated_path = f"{repo_path.rstrip('/')}-{uuid.uuid4().hex[:8]}"
+        app.note(
+            f"Workspace {repo_path} busy — using isolated path {isolated_path}",
+            tags=["fast_build", "workspace", "isolated"],
+        )
+        repo_path = isolated_path
+        lock_fd = _acquire_workspace_lock(repo_path)
+    else:
+        _reset_workspace_for_reuse(repo_path)
 
+    try:
+        return await _run_build(
+            goal=goal,
+            repo_path=repo_path,
+            artifacts_dir=artifacts_dir,
+            additional_context=additional_context,
+            cfg=cfg,
+        )
+    finally:
+        if lock_fd is not None:
+            lock_fd.close()
+
+
+async def _run_build(
+    *,
+    goal: str,
+    repo_path: str,
+    artifacts_dir: str,
+    additional_context: str,
+    cfg: FastBuildConfig,
+) -> dict:
     resolved = fast_resolve_models(cfg)
     ai_provider = _runtime_to_provider(cfg.runtime)
     abs_artifacts_dir = os.path.join(os.path.abspath(repo_path), artifacts_dir)
@@ -223,6 +329,11 @@ async def build(
 
     # ── 4. REPO FINALIZE ────────────────────────────────────────────────────
     app.note("Fast build: finalize", tags=["fast_build", "finalize"])
+    build_files_changed = [
+        f
+        for r in execution_result.get("task_results", [])
+        for f in r.get("files_changed", [])
+    ]
     try:
         raw_fin = await app.call(
             f"{NODE_ID}.run_repo_finalize",
@@ -231,6 +342,7 @@ async def build(
             model=resolved["git_model"],
             permission_mode=cfg.permission_mode,
             ai_provider=ai_provider,
+            files_changed=build_files_changed,
         )
         _unwrap(raw_fin, "run_repo_finalize")
     except Exception as e:
