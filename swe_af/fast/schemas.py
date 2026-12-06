@@ -6,6 +6,7 @@ import os
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from swe_af.execution.schemas import _default_model_from_env
 from swe_af.runtime.providers import RUNTIME_VALUES
 
 # ---------------------------------------------------------------------------
@@ -136,8 +137,10 @@ def fast_resolve_models(config: FastBuildConfig) -> dict[str, str]:
 
     Resolution order (last wins):
       1. Runtime default (haiku or qwen depending on runtime)
-      2. ``models["default"]`` — overrides all roles
-      3. ``models["<role>"]`` — overrides a specific role (pm, coder, verifier, git)
+      2. Deployer env vars ``SWE_DEFAULT_MODEL`` → ``AI_MODEL`` → ``HARNESS_MODEL``
+         (first non-empty wins, applies to all roles; same cascade as swe-planner)
+      3. ``models["default"]`` — overrides all roles
+      4. ``models["<role>"]`` — overrides a specific role (pm, coder, verifier, git)
 
     Args:
         config: A :class:`FastBuildConfig` instance.
@@ -152,7 +155,8 @@ def fast_resolve_models(config: FastBuildConfig) -> dict[str, str]:
     """
     runtime_default = _RUNTIME_DEFAULTS[config.runtime]
 
-    resolved: dict[str, str] = {role: runtime_default for role in _FAST_ROLES}
+    env_default = _default_model_from_env()
+    resolved: dict[str, str] = {role: env_default or runtime_default for role in _FAST_ROLES}
 
     if config.models:
         # Validate all keys first
