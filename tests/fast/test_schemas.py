@@ -121,6 +121,66 @@ class TestFastResolveModelsOpenCode:
 
 
 # ---------------------------------------------------------------------------
+# fast_resolve_models — deployer env-var default model
+# ---------------------------------------------------------------------------
+
+_ENV_MODEL_VARS = ("SWE_DEFAULT_MODEL", "AI_MODEL", "HARNESS_MODEL")
+
+
+@pytest.fixture
+def clean_model_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    for var in _ENV_MODEL_VARS:
+        monkeypatch.delenv(var, raising=False)
+    return monkeypatch
+
+
+class TestFastResolveModelsEnvDefault:
+    """Deployer env vars set the default model, same cascade as swe-planner."""
+
+    def test_swe_default_model_applies_to_all_roles(self, clean_model_env) -> None:
+        clean_model_env.setenv("SWE_DEFAULT_MODEL", "vllm/falconsf/coder")
+        resolved = fast_resolve_models(FastBuildConfig(runtime="open_code"))
+        for role in _ALL_FOUR_ROLES:
+            assert resolved[role] == "vllm/falconsf/coder"
+
+    def test_harness_model_used_when_others_unset(self, clean_model_env) -> None:
+        clean_model_env.setenv("HARNESS_MODEL", "vllm/falconsf/coder")
+        resolved = fast_resolve_models(FastBuildConfig(runtime="open_code"))
+        for role in _ALL_FOUR_ROLES:
+            assert resolved[role] == "vllm/falconsf/coder"
+
+    def test_cascade_order_swe_default_then_ai_model_then_harness(self, clean_model_env) -> None:
+        clean_model_env.setenv("HARNESS_MODEL", "harness")
+        clean_model_env.setenv("AI_MODEL", "ai")
+        assert fast_resolve_models(FastBuildConfig(runtime="open_code"))["coder_model"] == "ai"
+        clean_model_env.setenv("SWE_DEFAULT_MODEL", "swe")
+        assert fast_resolve_models(FastBuildConfig(runtime="open_code"))["coder_model"] == "swe"
+
+    def test_blank_env_value_is_ignored(self, clean_model_env) -> None:
+        clean_model_env.setenv("SWE_DEFAULT_MODEL", "   ")
+        resolved = fast_resolve_models(FastBuildConfig(runtime="open_code"))
+        assert resolved["coder_model"] == _QWEN_MODEL
+
+    def test_models_default_beats_env(self, clean_model_env) -> None:
+        clean_model_env.setenv("SWE_DEFAULT_MODEL", "from-env")
+        cfg = FastBuildConfig(runtime="open_code", models={"default": "from-request"})
+        for role in _ALL_FOUR_ROLES:
+            assert fast_resolve_models(cfg)[role] == "from-request"
+
+    def test_role_override_beats_env(self, clean_model_env) -> None:
+        clean_model_env.setenv("SWE_DEFAULT_MODEL", "from-env")
+        cfg = FastBuildConfig(runtime="open_code", models={"coder": "special"})
+        resolved = fast_resolve_models(cfg)
+        assert resolved["coder_model"] == "special"
+        assert resolved["pm_model"] == "from-env"
+
+    def test_no_env_keeps_runtime_default(self, clean_model_env) -> None:
+        resolved = fast_resolve_models(FastBuildConfig(runtime="claude_code"))
+        for role in _ALL_FOUR_ROLES:
+            assert resolved[role] == "haiku"
+
+
+# ---------------------------------------------------------------------------
 # fast_resolve_models — model overrides (AC-6)
 # ---------------------------------------------------------------------------
 
