@@ -1,5 +1,14 @@
 FROM python:3.12-slim
 
+# Provenance: pass --build-arg GIT_SHA=$(git rev-parse HEAD) so a deployed
+# digest can be traced back to the commit it was built from.
+ARG GIT_SHA=unknown
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.source="https://github.com/no-limitz/SWE-AF" \
+      org.opencontainers.image.revision="${GIT_SHA}" \
+      org.opencontainers.image.created="${BUILD_DATE}"
+ENV SWE_AF_GIT_SHA=${GIT_SHA}
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
